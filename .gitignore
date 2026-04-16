@@ -1,0 +1,11 @@
+# Dependencies
+node_modules/
+
+# Environment variables
+.env
+
+# Browser profiles
+browser-profile/
+
+# Downloads
+downloads/
