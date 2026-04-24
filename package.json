@@ -1,10 +1,12 @@
 {
-  "name": "geminicua-orchestrator",
+  "name": "geminicua",
   "type": "module",
   "scripts": {
-    "start": "tsx index.ts"
+    "start": "tsx src/index.ts",
+    "build": "tsc"
   },
   "dependencies": {
+    "@browserbasehq/stagehand": "latest",
     "@google/generative-ai": "^0.24.0",
     "@slack/bolt": "^4.4.0",
     "dotenv": "^16.4.7"

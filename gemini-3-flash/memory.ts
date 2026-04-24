@@ -21,7 +21,7 @@ export interface Note {
   title: string;
   content: string;
   createdAt: string;       // ISO date (YYYY-MM-DD)
-  embedding?: number[];    // Gemini text-embedding-004 vector (768-dim)
+  embedding?: number[];    // Gemini gemini-embedding-001 vector (768-dim)
   versions?: NoteVersion[]; // last 5 previous content versions
 }
 

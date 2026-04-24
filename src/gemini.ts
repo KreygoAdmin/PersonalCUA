@@ -78,6 +78,7 @@ export interface OrchestratorDecision {
   goalId: string;
   notesToSave: Array<{ title: string; content: string }>;
   goalsToCreate?: GoalProposal[];
+  waitSeconds?: number;
 }
 
 export interface ResultDecision {
@@ -119,7 +120,7 @@ function parseJson<T>(raw: string): T {
 }
 
 async function generate(systemInstruction: string, userPrompt: string): Promise<string> {
-  const model = genai.getGenerativeModel({ model: config.model });
+  const model = genai.getGenerativeModel({ model: config.orchestratorModel });
   const result = await model.generateContent({
     systemInstruction,
     contents: [{ role: "user", parts: [{ text: userPrompt }] }],
@@ -130,7 +131,7 @@ async function generate(systemInstruction: string, userPrompt: string): Promise<
 // ── Embeddings ────────────────────────────────────────────────────────────────
 
 export async function embedText(text: string): Promise<number[]> {
-  const model = genai.getGenerativeModel({ model: "text-embedding-004" });
+  const model = genai.getGenerativeModel({ model: "gemini-embedding-001" });
   const result = await model.embedContent(text.slice(0, 2048)); // respect token limits
   return result.embedding.values;
 }
@@ -141,12 +142,13 @@ export async function decideNextTask(
   goals: Goal[],
   relevantNotes: Note[],
   alwaysRemember: string,
-  options: { reflection?: string; nextStep?: GoalStep } = {},
+  options: { reflection?: string; nextStep?: GoalStep; hint?: string } = {},
 ): Promise<OrchestratorDecision> {
   const systemInstruction = DECIDE_NEXT_TASK;
 
   const parts: string[] = [];
   if (alwaysRemember.trim()) parts.push(`Always Remember:\n${alwaysRemember.trim()}`);
+  if (options.hint) parts.push(`⚠ Context: ${options.hint}`);
   if (options.reflection) parts.push(`⚠ Previous strategy failed: ${options.reflection}\nTry a meaningfully different approach.`);
   if (options.nextStep) parts.push(`Planned next step: "${options.nextStep.title}"\nTask prompt: ${options.nextStep.taskPrompt}`);
   parts.push(`Active goals (priority sorted):\n${goals.map((g) =>

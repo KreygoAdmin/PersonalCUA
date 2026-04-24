@@ -34,6 +34,16 @@ let _setNoteEmbeddingCallback: ((id: string, embedding: number[]) => boolean) | 
 let _getDueGoalsCallback: (() => import("./memory.js").Goal[]) | null = null;
 let _checkGoalConditionsCallback: (() => string[]) | null = null;
 
+// User intervention state (consumed once by orchestrator)
+let _pendingIntervention: { message: string; action: "fixed" | "pause_goal" } | null = null;
+
+// Orchestrator pause state
+let _orchestratorPaused = false;
+
+// Orchestrator decision log (last 20)
+type OrchestratorDecisionEntry = { task: string; reasoning: string; goalTitle: string; timestamp: string };
+const _orchestratorDecisions: OrchestratorDecisionEntry[] = [];
+
 // Orchestrator state
 let _orchestratorConnected = false;
 let _orchestratorReasoning = "";
@@ -309,92 +319,28 @@ const HTML = `<!DOCTYPE html>
     .toast-overlay.success { background: #e8f5e9; color: #2e7d32; border: 1px solid #a5d6a7; }
     .toast-overlay.fail    { background: #ffebee; color: #c62828; border: 1px solid #ef9a9a; }
     .toast-overlay.show    { opacity: 1; }
-    .logs-panel {
-      width: 310px; flex-shrink: 0; background: #fafafa;
-      border-left: 1px solid #d0d0e0;
-      display: flex; flex-direction: column; overflow: hidden;
-      transition: width 0.25s ease;
-    }
-    .logs-panel.collapsed { width: 32px; }
-    .logs-header {
-      padding: 9px 10px 9px 14px; font-size: 11px; font-weight: 700;
-      color: #888; text-transform: uppercase; letter-spacing: 0.8px;
-      border-bottom: 1px solid #d0d0e0; flex-shrink: 0;
-      display: flex; align-items: center; justify-content: space-between;
-    }
-    .logs-panel.collapsed .logs-header { justify-content: center; padding: 9px 0; }
-    .logs-title { white-space: nowrap; overflow: hidden; }
-    .logs-panel.collapsed .logs-title { display: none; }
-    .collapse-btn {
-      background: none; border: none; color: #aaa; cursor: pointer;
-      font-size: 15px; padding: 0 2px; line-height: 1; flex-shrink: 0;
-      transition: color 0.2s;
-    }
-    .collapse-btn:hover { color: #555; }
-    .logs-body {
-      flex: 1; overflow-y: auto; padding: 6px 4px;
-      font-size: 11.5px; font-family: 'Consolas', 'Fira Code', monospace;
+    .orch-feed {
+      background: #ffffff; border-top: 1px solid #d0d0e0;
+      flex-shrink: 0; max-height: 160px; overflow-y: auto;
       scrollbar-width: thin; scrollbar-color: #ccc transparent;
     }
-    .logs-panel.collapsed .logs-body { display: none; }
-    .log-line { padding: 3px 10px; line-height: 1.5; word-break: break-word; border-radius: 3px; }
-    .log-line:hover { background: #efefef; }
-    .log-line.info  { color: #333; }
-    .log-line.warn  { color: #bf6000; }
-    .log-line.error { color: #c62828; }
-    .log-line .ts   { color: #bbb; margin-right: 6px; font-size: 10px; }
-    .thoughts-strip {
-      background: #ffffff; border-top: 1px solid #d0d0e0;
-      padding: 7px 14px 6px; flex-shrink: 0;
-    }
-    .thoughts-header {
+    .orch-feed-header {
       font-size: 10px; font-weight: 700; color: #aaa;
-      text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 5px;
+      text-transform: uppercase; letter-spacing: 0.8px;
+      padding: 6px 14px 4px; position: sticky; top: 0;
+      background: #ffffff; border-bottom: 1px solid #f0f0f0;
     }
-    #thoughts-list { display: flex; flex-direction: column; gap: 1px; }
-    .thought-line {
+    .orch-feed-list { display: flex; flex-direction: column; padding: 4px 0; }
+    .orch-feed-line {
       font-size: 11.5px; font-family: 'Consolas', 'Fira Code', monospace;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-      padding: 1px 0; display: flex; align-items: center; gap: 5px;
+      padding: 2px 14px; line-height: 1.5; display: flex; gap: 8px;
+      word-break: break-word;
     }
-    .thought-line.age-0 { color: #2a2a5a; }
-    .thought-line.age-1 { color: #666; }
-    .thought-line.age-2 { color: #888; }
-    .thought-line.age-3 { color: #aaa; }
-    .thought-line.age-4 { color: #ccc; }
-    .pill {
-      font-size: 9px; font-weight: 700; padding: 1px 5px;
-      border-radius: 3px; letter-spacing: 0.5px; flex-shrink: 0;
-    }
-    .pill-act     { background: #ede7f6; color: #5e35b1; }
-    .pill-nav     { background: #e3f2fd; color: #1565c0; }
-    .pill-extract { background: #e0f2f1; color: #00695c; }
-    .pill-plan    { background: #f5f5f5; color: #757575; }
-    .pill-wait    { background: #fff8e1; color: #e65100; }
-    .pill-done    { background: #e8f5e9; color: #2e7d32; }
-    .pill-fail    { background: #ffebee; color: #c62828; }
-    .pill-json    { background: #fce4ec; color: #880e4f; }
-    .thought-line.is-json { align-items: flex-start; white-space: normal; overflow: visible; text-overflow: unset; }
-    .thought-json { font-size: 10px; white-space: pre; overflow: auto; max-height: 90px; flex: 1; min-width: 0; margin: 0; }
-    .console-strip {
-      background: #f5f5f5; border-top: 1px solid #d0d0e0;
-      padding: 5px 14px 6px; flex-shrink: 0;
-    }
-    .console-header {
-      font-size: 10px; font-weight: 700; color: #aaa;
-      text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 4px;
-    }
-    #console-list { display: flex; flex-direction: column; gap: 1px; }
-    .console-line {
-      font-size: 11.5px; font-family: 'Consolas', 'Fira Code', monospace;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 0;
-    }
-    .console-line.age-0 { opacity: 1; }
-    .console-line.age-1 { opacity: 0.6; }
-    .console-line.age-2 { opacity: 0.3; }
-    .console-line.log   { color: #333; }
-    .console-line.warn  { color: #bf6000; }
-    .console-line.error { color: #c62828; }
+    .orch-feed-line.age-0 { color: #2a2a5a; }
+    .orch-feed-line.age-1 { color: #555; }
+    .orch-feed-line.age-2 { color: #888; }
+    .orch-feed-line.age-3 { color: #aaa; }
+    .orch-feed-ts { color: #bbb; font-size: 10px; flex-shrink: 0; padding-top: 1px; }
     footer {
       background: #ffffff; border-top: 1px solid #d0d0e0;
       padding: 10px 14px; display: flex; gap: 8px; flex-shrink: 0;
@@ -420,6 +366,34 @@ const HTML = `<!DOCTYPE html>
     }
     .btn-danger:hover:not(:disabled) { background: #ffcdd2; }
     .btn-danger:disabled { opacity: 0.35; cursor: not-allowed; }
+    .btn-warn {
+      background: #fff8e1; color: #e65100; border: 1px solid #ffcc02;
+      padding: 8px 14px; border-radius: 6px; font-size: 12px;
+      font-weight: 600; cursor: pointer; white-space: nowrap; transition: background 0.2s;
+    }
+    .btn-warn:hover:not(:disabled) { background: #fff3cd; }
+    .btn-warn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .btn-primary {
+      background: #5c35cc; color: #fff; border: 1px solid #4a2ab0;
+      padding: 8px 14px; border-radius: 6px; font-size: 12px;
+      font-weight: 600; cursor: pointer; white-space: nowrap; transition: background 0.2s;
+    }
+    .btn-primary:hover { background: #4a2ab0; }
+    .intervention-modal {
+      display: none; position: fixed; inset: 0; z-index: 102;
+      background: rgba(0,0,0,0.45);
+      align-items: center; justify-content: center;
+    }
+    .intervention-modal.open { display: flex; }
+    .intervention-card {
+      background: #fff; border-radius: 10px; border: 1px solid #d0d0e0;
+      width: 440px; max-height: 72vh; display: flex; flex-direction: column;
+      overflow: hidden; box-shadow: 0 8px 32px rgba(0,0,0,0.18);
+    }
+    @media (max-width: 640px) {
+      .intervention-card { width: 100%; border-radius: 12px 12px 0 0; }
+      .intervention-modal { align-items: flex-end; }
+    }
     .btn-neutral {
       background: #f5f5f5; color: #666; border: 1px solid #d0d0e0;
       padding: 8px 14px; border-radius: 6px; font-size: 12px;
@@ -463,12 +437,12 @@ const HTML = `<!DOCTYPE html>
     }
     .notes-x:hover { color: #555; }
     .notes-body {
-      flex: 1; overflow-y: auto; padding: 12px 14px;
+      overflow-y: auto; max-height: 55vh; padding: 12px 14px;
       display: flex; flex-direction: column; gap: 10px;
       scrollbar-width: thin; scrollbar-color: #ccc transparent;
     }
     .notes-empty { color: #aaa; text-align: center; padding: 28px 0; font-size: 13px; }
-    .note-item { border: 1px solid #e8e8e8; border-radius: 6px; overflow: hidden; }
+    .note-item { border: 1px solid #e8e8e8; border-radius: 6px; overflow: hidden; flex-shrink: 0; }
     .note-header {
       background: #f8f8f8; padding: 7px 10px;
       display: flex; align-items: center; gap: 8px;
@@ -484,6 +458,7 @@ const HTML = `<!DOCTYPE html>
     .note-content {
       padding: 8px 10px; color: #444; white-space: pre-wrap;
       word-break: break-word; font-size: 12px; line-height: 1.55;
+      max-height: 120px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #ccc transparent;
     }
     .note-edit {
       background: none; border: 1px solid transparent; color: #bbb; font-size: 11px;
@@ -508,7 +483,7 @@ const HTML = `<!DOCTYPE html>
     }
     .notes-editor input:focus, .notes-editor textarea:focus { border-color: #5c35cc; box-shadow: 0 0 0 2px #ede7f6; }
     .notes-editor input.invalid { border-color: #ef9a9a; animation: shake 0.3s ease; }
-    .notes-editor textarea { resize: none; overflow-y: hidden; min-height: 68px; }
+    .notes-editor textarea { resize: vertical; overflow-y: auto; min-height: 68px; max-height: 200px; }
     .notes-editor-btns { display: flex; gap: 7px; justify-content: flex-end; }
     .note-save-btn {
       background: #5c35cc; color: #fff; border: none;
@@ -540,7 +515,7 @@ const HTML = `<!DOCTYPE html>
       width: 560px; max-height: 72vh; display: flex; flex-direction: column;
       overflow: hidden; box-shadow: 0 8px 32px rgba(0,0,0,0.18);
     }
-    .task-item { border: 1px solid #e8e8e8; border-radius: 6px; overflow: hidden; }
+    .task-item { border: 1px solid #e8e8e8; border-radius: 6px; overflow: hidden; flex-shrink: 0; }
     .task-header {
       background: #f8f8f8; padding: 7px 10px;
       display: flex; align-items: center; gap: 8px;
@@ -555,7 +530,7 @@ const HTML = `<!DOCTYPE html>
     .task-toggle.on  { background: #e8f5e9; color: #2e7d32; border-color: #a5d6a7; }
     .task-toggle.off { background: #f5f5f5; color: #999; border-color: #d0d0e0; }
     .task-toggle:hover { opacity: 0.75; }
-    .task-body { padding: 7px 10px; color: #555; font-size: 11px; line-height: 1.5; word-break: break-word; }
+    .task-body { padding: 7px 10px; color: #555; font-size: 11px; line-height: 1.5; word-break: break-word; max-height: 120px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #ccc transparent; }
     .task-del {
       background: none; border: none; color: #ccc; font-size: 18px;
       cursor: pointer; line-height: 1; padding: 0 3px; flex-shrink: 0; transition: color 0.2s;
@@ -584,7 +559,6 @@ const HTML = `<!DOCTYPE html>
     @media (max-width: 640px) {
       .tasks-card { width: 100% !important; max-height: 90vh; max-height: 90dvh; border-radius: 12px 12px 0 0; }
       .tasks-modal { align-items: flex-end; }
-      #tasks-btn { flex: 1; font-size: 11px; padding: 8px 4px; }
     }
     @media (max-width: 640px) {
       body { height: auto; min-height: 100vh; min-height: 100dvh; overflow-y: auto; }
@@ -593,22 +567,10 @@ const HTML = `<!DOCTYPE html>
       .main { flex-direction: column; flex: none; overflow: visible; }
       .browser-panel { min-height: 180px; height: 55vw; flex: none; }
       #screen { cursor: default; }
-      .logs-panel {
-        width: 100% !important;
-        max-height: 190px;
-        border-left: none;
-        border-top: 1px solid #d0d0e0;
-        transition: max-height 0.25s ease;
-        flex: none;
-      }
-      .logs-panel.collapsed { max-height: 36px; }
-      .logs-panel.collapsed .logs-header { justify-content: space-between; padding: 9px 14px; }
-      .logs-panel.collapsed .logs-title { display: block; }
-      .thought-line.age-2, .thought-line.age-3, .thought-line.age-4 { display: none; }
       footer { flex-wrap: wrap; padding: 8px 10px 12px; gap: 6px; }
       #prompt-input { font-size: 16px; }
       #stop-btn { padding: 8px 12px; }
-      #clear-logs-btn, #clear-context-btn, #notes-btn { flex: 1; font-size: 11px; padding: 8px 4px; }
+      #clear-logs-btn, #clear-context-btn, #notes-btn, #tasks-btn, #goals-btn, #stuck-btn, #orch-log-btn { flex: 1; font-size: 11px; padding: 8px 4px; }
       .notes-modal { align-items: flex-end; }
       .notes-card { width: 100% !important; max-height: 90vh; max-height: 90dvh; border-radius: 12px 12px 0 0; }
       .interact-btn { padding: 5px 12px; font-size: 12px; min-height: 32px; }
@@ -631,7 +593,7 @@ const HTML = `<!DOCTYPE html>
       width: 100%; background: #fffef5; border: 1px solid #ffe082;
       color: #1a1a1a; padding: 6px 10px; border-radius: 5px;
       font-size: 12px; font-family: inherit; resize: vertical; outline: none;
-      min-height: 52px; transition: border-color 0.2s;
+      min-height: 52px; max-height: 160px; overflow-y: auto; transition: border-color 0.2s;
     }
     #always-remember-input:focus { border-color: #f9a825; box-shadow: 0 0 0 2px #fff3cd; }
     .orchestrator-badge {
@@ -645,6 +607,21 @@ const HTML = `<!DOCTYPE html>
     .orchestrator-badge.disconnected {
       display: inline-block; background: #f5f5f5; color: #999; border-color: #d0d0e0;
     }
+    .orch-pause-btn.paused { background: #fff3cd; color: #e65100; border-color: #ffe082; }
+    .stuck-toast {
+      position: fixed; bottom: 64px; left: 50%; transform: translateX(-50%);
+      background: #fff8e1; color: #e65100; border: 1px solid #ffe082;
+      border-radius: 8px; padding: 8px 14px; font-size: 12px; font-weight: 600;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.12); display: flex; align-items: center; gap: 10px;
+      z-index: 200; opacity: 0; transition: opacity 0.3s; pointer-events: none;
+    }
+    .stuck-toast.show { opacity: 1; pointer-events: auto; }
+    .stuck-toast button { background: #e65100; color: #fff; border: none; border-radius: 5px; padding: 3px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
+    .orch-log-entry { border: 1px solid #eee; border-radius: 6px; padding: 7px 10px; background: #fafafa; }
+    .orch-log-entry .olt { font-size: 10px; color: #bbb; }
+    .orch-log-entry .olg { font-size: 10px; font-weight: 700; color: #5c35cc; }
+    .orch-log-entry .olr { font-size: 11px; color: #555; margin: 2px 0; }
+    .orch-log-entry .olx { font-size: 11px; font-weight: 600; color: #1a1a1a; word-break: break-word; }
     .goals-modal {
       display: none; position: fixed; inset: 0; z-index: 101;
       background: rgba(0,0,0,0.45);
@@ -656,7 +633,7 @@ const HTML = `<!DOCTYPE html>
       width: 540px; max-height: 72vh; display: flex; flex-direction: column;
       overflow: hidden; box-shadow: 0 8px 32px rgba(0,0,0,0.18);
     }
-    .goal-item { border: 1px solid #e8e8e8; border-radius: 6px; overflow: hidden; }
+    .goal-item { border: 1px solid #e8e8e8; border-radius: 6px; overflow: hidden; flex-shrink: 0; }
     .goal-header {
       background: #f8f8f8; padding: 7px 10px;
       display: flex; align-items: center; gap: 8px;
@@ -679,7 +656,7 @@ const HTML = `<!DOCTYPE html>
     .goal-status.active   { background: #e8f5e9; color: #2e7d32; border-color: #a5d6a7; }
     .goal-status.paused   { background: #f5f5f5; color: #999; border-color: #d0d0e0; }
     .goal-status.completed { background: #ede7f6; color: #5e35b1; border-color: #d4cafc; }
-    .goal-body { padding: 7px 10px; color: #555; font-size: 11px; line-height: 1.5; word-break: break-word; }
+    .goal-body { padding: 7px 10px; color: #555; font-size: 11px; line-height: 1.5; word-break: break-word; max-height: 120px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #ccc transparent; }
     .goal-progress { margin-top: 4px; font-size: 10px; color: #888; font-style: italic; }
     .goal-del {
       background: none; border: none; color: #ccc; font-size: 18px;
@@ -732,6 +709,7 @@ const HTML = `<!DOCTYPE html>
     <span class="action-counter" id="action-counter">~<span id="action-num">0</span> actions</span>
     <span class="live-badge" id="live-badge">LIVE</span>
     <span class="orchestrator-badge disconnected" id="orchestrator-badge" title="Orchestrator agent status">Orchestrator</span>
+    <button class="interact-btn" id="orch-pause-btn" title="Pause/resume the orchestrator loop" style="display:none">⏸ Pause</button>
     <button class="interact-btn" id="interact-btn" title="Toggle interact mode — click and type directly in the browser preview">Interact</button>
   </header>
   <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
@@ -743,23 +721,13 @@ const HTML = `<!DOCTYPE html>
       </div>
       <img id="screen" alt="browser view" />
       <div class="toast-overlay" id="toast-overlay"></div>
+      <div class="stuck-toast" id="stuck-toast">⚠ Agent may be stuck <button id="stuck-toast-btn">Report</button></div>
       <input id="interact-capture" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Type here..." />
     </div>
-    <div class="logs-panel" id="logs-panel">
-      <div class="logs-header">
-        <span class="logs-title">Logs</span>
-        <button class="collapse-btn" id="collapse-btn" title="Collapse logs">›</button>
-      </div>
-      <div class="logs-body" id="logs"></div>
-    </div>
   </div>
-  <div class="thoughts-strip">
-    <div class="thoughts-header">Agent Thoughts</div>
-    <div id="thoughts-list"></div>
-  </div>
-  <div class="console-strip">
-    <div class="console-header">Console</div>
-    <div id="console-list"></div>
+  <div class="orch-feed">
+    <div class="orch-feed-header">Orchestrator</div>
+    <div class="orch-feed-list" id="orch-feed-list"></div>
   </div>
   <div class="always-remember-strip" id="always-remember-strip">
     <div class="always-remember-header" id="always-remember-header">
@@ -779,7 +747,36 @@ const HTML = `<!DOCTYPE html>
     <button class="btn-neutral" id="notes-btn" title="View agent notes">Notes</button>
     <button class="btn-neutral" id="tasks-btn" title="Manage scheduled tasks">Schedule</button>
     <button class="btn-neutral" id="goals-btn" title="Manage orchestrator goals">Goals</button>
+    <button class="btn-warn" id="stuck-btn" disabled title="Signal that CUA is stuck or blocked">Stuck?</button>
+    <button class="btn-neutral" id="orch-log-btn" title="View orchestrator decision log">Orch Log</button>
   </footer>
+  <div class="intervention-modal" id="intervention-modal">
+    <div class="intervention-card">
+      <div class="notes-modal-header">
+        <span>Report a Blocker</span>
+        <button class="notes-x" id="intervention-close">&#x00D7;</button>
+      </div>
+      <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px">
+        <p style="font-size:12px;color:#555;line-height:1.5">Describe what happened or what you fixed. The orchestrator will use this to decide how to continue.</p>
+        <textarea id="intervention-message" rows="3" placeholder="e.g. Login page appeared, I logged in manually. / Captcha blocked CUA, I solved it." style="font-size:12px;padding:8px;border:1px solid #d0d0e0;border-radius:5px;resize:vertical;outline:none;font-family:inherit;max-height:180px;overflow-y:auto"></textarea>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button class="btn-neutral" id="intervention-pause">Pause this goal</button>
+          <button class="btn-primary" id="intervention-fixed">I fixed it, continue</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="intervention-modal" id="orch-log-modal">
+    <div class="intervention-card" style="width:520px;max-height:72vh;display:flex;flex-direction:column">
+      <div class="notes-modal-header">
+        <span>Orchestrator Decision Log</span>
+        <button class="notes-x" id="orch-log-close">&#x00D7;</button>
+      </div>
+      <div id="orch-log-body" style="flex:1;overflow-y:auto;padding:10px 14px;font-size:11px;color:#555;display:flex;flex-direction:column;gap:8px">
+        <p style="color:#bbb;text-align:center;margin:20px 0">No decisions recorded yet.</p>
+      </div>
+    </div>
+  </div>
   <div class="tasks-modal" id="tasks-modal">
     <div class="tasks-card">
       <div class="notes-modal-header">
@@ -792,7 +789,7 @@ const HTML = `<!DOCTYPE html>
       <div class="notes-editor hidden" id="tasks-editor">
         <div class="notes-editor-heading" id="tasks-editor-heading">New Scheduled Task</div>
         <input type="text" id="task-title-input" placeholder="Task name" autocomplete="off" />
-        <textarea id="task-prompt-input" placeholder="Instruction for the agent..." rows="3" style="resize:none;min-height:60px"></textarea>
+        <textarea id="task-prompt-input" placeholder="Instruction for the agent..." rows="3" style="resize:vertical;min-height:60px;max-height:200px;overflow-y:auto"></textarea>
         <input type="text" id="task-schedule-input" placeholder="e.g.  every day at 9am  |  every monday at 8am  |  2026-04-15 at 14:00" autocomplete="off" />
         <div class="notes-editor-btns">
           <button class="note-cancel-btn" id="task-cancel-btn">Cancel</button>
@@ -861,7 +858,7 @@ const HTML = `<!DOCTYPE html>
       <div class="notes-editor hidden" id="goals-editor">
         <div class="notes-editor-heading" id="goals-editor-heading">New Goal</div>
         <input type="text" id="goal-title-input" placeholder="Goal title" autocomplete="off" />
-        <textarea id="goal-desc-input" placeholder="Description — what should the orchestrator accomplish?" rows="3" style="resize:none;min-height:60px"></textarea>
+        <textarea id="goal-desc-input" placeholder="Description — what should the orchestrator accomplish?" rows="3" style="resize:vertical;min-height:60px;max-height:200px;overflow-y:auto"></textarea>
         <div class="goals-editor-priority">
           <label>Priority:</label>
           <input type="range" id="goal-priority-input" min="1" max="5" value="3" />
@@ -883,9 +880,7 @@ const HTML = `<!DOCTYPE html>
   </div>
   <script>
     // ── Elements ──────────────────────────────────────────
-    const thoughtsEl     = document.getElementById('thoughts-list');
-    const consoleListEl  = document.getElementById('console-list');
-    const logsEl         = document.getElementById('logs');
+    const orchFeedList   = document.getElementById('orch-feed-list');
     const dotEl          = document.getElementById('dot');
     const urlEl          = document.getElementById('url-display');
     const actionCounterEl = document.getElementById('action-counter');
@@ -898,8 +893,6 @@ const HTML = `<!DOCTYPE html>
     const stopBtn        = document.getElementById('stop-btn');
     const progressFill   = document.getElementById('progress-fill');
     const toastEl        = document.getElementById('toast-overlay');
-    const logsPanelEl    = document.getElementById('logs-panel');
-    const collapseBtn    = document.getElementById('collapse-btn');
     // ── State ─────────────────────────────────────────────
     let actionCount = 0;
     let toastTimer = null;
@@ -907,82 +900,29 @@ const HTML = `<!DOCTYPE html>
     let historyIndex = -1;
     let pendingInput = '';
 
-    // ── Thoughts ──────────────────────────────────────────
-    function classifyThought(text) {
-      if (text.startsWith('{') || text.startsWith('[')) return ['JSON', 'pill-json'];
-      const t = text.toLowerCase();
-      if (/\\b(done|complet|success|finish)/.test(t))                  return ['DONE', 'pill-done'];
-      if (/\\b(fail|error|could not|unable|exception)/.test(t))        return ['FAIL', 'pill-fail'];
-      if (/\\b(navigat|goto|go to|open|visit|url|http|href)/.test(t))  return ['NAV',  'pill-nav'];
-      if (/\\b(click|type|fill|select|press|submit|scroll|drag)/.test(t)) return ['ACT', 'pill-act'];
-      if (/\\b(extract|read|parse|fetch|scrape|collect)/.test(t))      return ['GET',  'pill-extract'];
-      if (/\\b(wait|loading|sleep|pause|retry)/.test(t))               return ['WAIT', 'pill-wait'];
-      return ['PLAN', 'pill-plan'];
-    }
-
-    function addThought(text) {
+    // ── Orchestrator feed ─────────────────────────────────
+    function addOrchFeedLine(text) {
       const clean = text.trim();
-      if (clean.length < 4) return;
-      const thoughtLabel = classifyThought(clean)[0];
-      if (thoughtLabel === 'NAV' || thoughtLabel === 'PLAN') return;
-      for (const el of thoughtsEl.children) {
-        const age = Math.min(parseInt(el.dataset.age || '0') + 1, 4);
+      if (!clean) return;
+      for (const el of orchFeedList.children) {
+        const age = Math.min(parseInt(el.dataset.age || '0') + 1, 3);
         el.dataset.age = age;
-        el.className = 'thought-line age-' + age;
+        el.className = 'orch-feed-line age-' + age;
       }
-      let parsed = null;
-      if (clean.startsWith('{') || clean.startsWith('[')) {
-        try { parsed = JSON.parse(clean); } catch {}
-      }
-      const [label, pillClass] = classifyThought(clean);
-      const line = document.createElement('div');
-      line.dataset.age = '0';
-      line.className = 'thought-line age-0' + (parsed ? ' is-json' : '');
-      line.title = clean;
-      const pill = document.createElement('span');
-      pill.className = 'pill ' + pillClass;
-      pill.textContent = label;
-      const content = document.createElement(parsed ? 'pre' : 'span');
-      if (parsed) {
-        content.className = 'thought-json';
-        content.textContent = JSON.stringify(parsed, null, 2);
-      } else {
-        content.textContent = clean;
-      }
-      line.appendChild(pill);
-      line.appendChild(content);
-      thoughtsEl.insertBefore(line, thoughtsEl.firstChild);
-      while (thoughtsEl.children.length > 5) thoughtsEl.removeChild(thoughtsEl.lastChild);
-      actionCount++;
-      actionNumEl.textContent = actionCount;
-    }
-
-    // ── Console strip (last 3 log/warn/error messages) ───
-    function addConsoleMsg(text, type) {
-      for (const el of consoleListEl.children) {
-        const age = Math.min(parseInt(el.dataset.age || '0') + 1, 2);
-        el.dataset.age = age;
-        el.className = 'console-line ' + (el.dataset.type || 'log') + ' age-' + age;
-      }
-      const line = document.createElement('div');
-      line.dataset.age = '0';
-      line.dataset.type = type;
-      line.className = 'console-line ' + type + ' age-0';
-      line.title = text;
-      line.textContent = text;
-      consoleListEl.insertBefore(line, consoleListEl.firstChild);
-      while (consoleListEl.children.length > 3) consoleListEl.removeChild(consoleListEl.lastChild);
-    }
-
-    // ── Logs ──────────────────────────────────────────────
-    function addLog(text, type) {
       const ts = new Date().toLocaleTimeString('en', { hour12: false });
       const line = document.createElement('div');
-      line.className = 'log-line ' + (type || 'info');
-      line.innerHTML = '<span class="ts">' + ts + '</span>' +
-        text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-      logsEl.appendChild(line);
-      logsEl.scrollTop = logsEl.scrollHeight;
+      line.dataset.age = '0';
+      line.className = 'orch-feed-line age-0';
+      line.title = clean;
+      const tsSpan = document.createElement('span');
+      tsSpan.className = 'orch-feed-ts';
+      tsSpan.textContent = ts;
+      const textSpan = document.createElement('span');
+      textSpan.textContent = clean;
+      line.appendChild(tsSpan);
+      line.appendChild(textSpan);
+      orchFeedList.insertBefore(line, orchFeedList.firstChild);
+      while (orchFeedList.children.length > 50) orchFeedList.removeChild(orchFeedList.lastChild);
     }
 
     // ── Toast ─────────────────────────────────────────────
@@ -998,6 +938,7 @@ const HTML = `<!DOCTYPE html>
       inputEl.disabled = !ready;
       sendBtn.disabled = !ready;
       stopBtn.disabled = ready;
+      stuckBtnEl.disabled = ready;
       if (ready) {
         dotEl.className = 'status-dot active';
         actionCounterEl.classList.remove('visible');
@@ -1020,7 +961,6 @@ const HTML = `<!DOCTYPE html>
       actionCount = 0;
       actionNumEl.textContent = '0';
       inputEl.value = '';
-      addLog('You: ' + text, 'warn');
       const alwaysRemember = (document.getElementById('always-remember-input')).value.trim();
       try {
         await fetch('/prompt', {
@@ -1028,7 +968,6 @@ const HTML = `<!DOCTYPE html>
           body: JSON.stringify({ prompt: text, alwaysRemember }),
         });
       } catch (e) {
-        addLog('Failed to send: ' + e.message, 'error');
         setReady(true);
       }
     }
@@ -1061,31 +1000,44 @@ const HTML = `<!DOCTYPE html>
     // ── Buttons ───────────────────────────────────────────
     stopBtn.addEventListener('click', async () => {
       await fetch('/stop', { method: 'POST' });
-      addLog('Task stopped.', 'warn');
     });
 
+    // ── Stuck? / Blocker modal ────────────────────────────
+    const stuckBtnEl         = document.getElementById('stuck-btn');
+    const interventionModalEl = document.getElementById('intervention-modal');
+    const interventionClose  = document.getElementById('intervention-close');
+    const interventionMsg    = document.getElementById('intervention-message');
+    const interventionFixed  = document.getElementById('intervention-fixed');
+    const interventionPause  = document.getElementById('intervention-pause');
+
+    stuckBtnEl.addEventListener('click', () => {
+      interventionMsg.value = '';
+      interventionModalEl.classList.add('open');
+      interventionMsg.focus();
+    });
+    interventionClose.addEventListener('click', () => interventionModalEl.classList.remove('open'));
+    interventionModalEl.addEventListener('click', (e) => {
+      if (e.target === interventionModalEl) interventionModalEl.classList.remove('open');
+    });
+
+    async function submitIntervention(action) {
+      const message = interventionMsg.value.trim();
+      if (!message) { interventionMsg.focus(); return; }
+      interventionModalEl.classList.remove('open');
+      await fetch('/user-intervention', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, action }),
+      });
+    }
+    interventionFixed.addEventListener('click', () => submitIntervention('fixed'));
+    interventionPause.addEventListener('click', () => submitIntervention('pause_goal'));
+
     document.getElementById('clear-logs-btn').addEventListener('click', () => {
-      logsEl.innerHTML = '';
-      thoughtsEl.innerHTML = '';
-      consoleListEl.innerHTML = '';
+      orchFeedList.innerHTML = '';
     });
 
     document.getElementById('clear-context-btn').addEventListener('click', async () => {
-      addLog('Clearing context...', 'warn');
-      thoughtsEl.innerHTML = '';
       await fetch('/clear-cache', { method: 'POST' });
-    });
-
-    // ── Collapse logs panel ───────────────────────────────
-    if (window.innerWidth <= 640) {
-      logsPanelEl.classList.add('collapsed');
-      collapseBtn.textContent = '\\u2039';
-      collapseBtn.title = 'Expand logs';
-    }
-    collapseBtn.addEventListener('click', () => {
-      const collapsed = logsPanelEl.classList.toggle('collapsed');
-      collapseBtn.textContent = collapsed ? '\\u2039' : '\\u203a';
-      collapseBtn.title = collapsed ? 'Expand logs' : 'Collapse logs';
     });
 
     // ── Interact mode ─────────────────────────────────────
@@ -1250,21 +1202,49 @@ const HTML = `<!DOCTYPE html>
       screenEl.src = 'data:image/jpeg;base64,' + e.data;
     });
     es.addEventListener('url',      (e) => { urlEl.textContent = e.data; });
-    es.addEventListener('thought',  (e) => addThought(e.data));
     es.addEventListener('taskstart', () => { actionCount = 0; actionNumEl.textContent = '0'; });
     es.addEventListener('toast', (e) => {
       try { const d = JSON.parse(e.data); showToast(d.type, d.message); } catch {}
     });
     es.addEventListener('ready', () => setReady(true));
     es.addEventListener('busy',  () => setReady(false));
-    es.addEventListener('log',     (e) => addLog(e.data, 'info'));
-    es.addEventListener('warn',    (e) => addLog(e.data, 'warn'));
-    es.addEventListener('error',   (e) => addLog(e.data, 'error'));
-    es.addEventListener('verbose', (e) => addConsoleMsg(e.data, 'log'));
+
+    // ── Auto-stuck detection ──────────────────────────────
+    const recentLogLines = [];
+    const stuckToastEl  = document.getElementById('stuck-toast');
+    const stuckToastBtn = document.getElementById('stuck-toast-btn');
+    let stuckToastTimer = null;
+    let lastStuckAlert  = 0;
+
+    function checkForStuck(msg) {
+      recentLogLines.push(msg);
+      if (recentLogLines.length > 12) recentLogLines.shift();
+      if (recentLogLines.length < 5) return;
+      // Count how many of the last 5 messages are identical
+      const last5 = recentLogLines.slice(-5);
+      const counts = {};
+      for (const m of last5) counts[m] = (counts[m] || 0) + 1;
+      const maxRepeat = Math.max(...Object.values(counts));
+      if (maxRepeat >= 3 && Date.now() - lastStuckAlert > 30000) {
+        lastStuckAlert = Date.now();
+        stuckToastEl.classList.add('show');
+        if (stuckToastTimer) clearTimeout(stuckToastTimer);
+        stuckToastTimer = setTimeout(() => stuckToastEl.classList.remove('show'), 15000);
+      }
+    }
+    stuckToastBtn.addEventListener('click', () => {
+      stuckToastEl.classList.remove('show');
+      interventionMsg.value = '';
+      interventionModalEl.classList.add('open');
+      interventionMsg.focus();
+    });
+
+    es.addEventListener('log',     (e) => { checkForStuck(e.data); });
+    es.addEventListener('warn',    (e) => { checkForStuck(e.data); });
+    es.addEventListener('error',   (e) => { checkForStuck(e.data); });
     es.onerror = () => {
       dotEl.className = 'status-dot done';
       badgeEl.classList.remove('visible');
-      addLog('Agent session ended.', 'warn');
       setReady(false);
     };
 
@@ -1610,8 +1590,33 @@ const HTML = `<!DOCTYPE html>
       }, 600);
     });
 
-    // ── Orchestrator badge ────────────────────────────────
-    const orchBadgeEl = document.getElementById('orchestrator-badge');
+    // ── Orchestrator badge + pause toggle ────────────────
+    const orchBadgeEl   = document.getElementById('orchestrator-badge');
+    const orchPauseBtn  = document.getElementById('orch-pause-btn');
+    let orchPaused      = false;
+
+    function setOrchPaused(paused) {
+      orchPaused = paused;
+      orchPauseBtn.textContent = paused ? '▶ Resume' : '⏸ Pause';
+      orchPauseBtn.classList.toggle('paused', paused);
+      orchPauseBtn.title = paused ? 'Resume the orchestrator loop' : 'Pause the orchestrator loop';
+    }
+
+    orchPauseBtn.addEventListener('click', async () => {
+      const next = !orchPaused;
+      try {
+        await fetch('/orchestrator-pause', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paused: next }),
+        });
+        setOrchPaused(next);
+      } catch (_e) {}
+    });
+
+    es.addEventListener('orchestrator-paused', (e) => {
+      try { setOrchPaused(JSON.parse(e.data).paused); } catch (_e) {}
+    });
+
     es.addEventListener('orchestrator-status', (e) => {
       try {
         const d = JSON.parse(e.data);
@@ -1620,11 +1625,52 @@ const HTML = `<!DOCTYPE html>
           orchBadgeEl.title = d.reasoning
             ? 'Orchestrator: ' + d.reasoning.slice(0, 120) + (d.currentGoal ? ' | Goal: ' + d.currentGoal : '')
             : 'Orchestrator agent is connected';
+          orchPauseBtn.style.display = 'inline-block';
+          if (d.reasoning) addOrchFeedLine(d.reasoning);
         } else {
           orchBadgeEl.className = 'orchestrator-badge disconnected';
           orchBadgeEl.title = 'Orchestrator agent disconnected';
+          orchPauseBtn.style.display = 'none';
         }
       } catch (_e) {}
+    });
+
+    // ── Orchestrator decision log ─────────────────────────
+    const orchLogBtn    = document.getElementById('orch-log-btn');
+    const orchLogModal  = document.getElementById('orch-log-modal');
+    const orchLogClose  = document.getElementById('orch-log-close');
+    const orchLogBody   = document.getElementById('orch-log-body');
+
+    async function refreshOrchLog() {
+      try {
+        const data = await fetch('/orchestrator-decisions').then(r => r.json());
+        if (!data.length) {
+          orchLogBody.innerHTML = '<p style="color:#bbb;text-align:center;margin:20px 0">No decisions recorded yet.</p>';
+          return;
+        }
+        orchLogBody.innerHTML = data.map(d =>
+          '<div class="orch-log-entry">' +
+            '<div style="display:flex;justify-content:space-between;margin-bottom:3px">' +
+              '<span class="olg">' + escHtml(d.goalTitle || '—') + '</span>' +
+              '<span class="olt">' + escHtml((d.timestamp||'').slice(11,19)) + '</span>' +
+            '</div>' +
+            '<div class="olr">Reasoning: ' + escHtml((d.reasoning||'').slice(0,120)) + '</div>' +
+            '<div class="olx">→ ' + escHtml((d.task||'').slice(0,150)) + '</div>' +
+          '</div>'
+        ).join('');
+      } catch (_e) {}
+    }
+
+    orchLogBtn.addEventListener('click', async () => {
+      await refreshOrchLog();
+      orchLogModal.classList.add('open');
+    });
+    orchLogClose.addEventListener('click', () => orchLogModal.classList.remove('open'));
+    orchLogModal.addEventListener('click', (e) => {
+      if (e.target === orchLogModal) orchLogModal.classList.remove('open');
+    });
+    es.addEventListener('orchestrator-decision', async () => {
+      if (orchLogModal.classList.contains('open')) await refreshOrchLog();
     });
 
     // ── Goals modal ───────────────────────────────────────
@@ -1686,10 +1732,21 @@ const HTML = `<!DOCTYPE html>
           const completedSteps = (g.steps || []).filter(s => s.completed).length;
           const totalSteps = (g.steps || []).length;
           const historyCount = (g.history || []).length;
+          // Compute consecutive failures
+          let consecFails = 0;
+          const attempts = (g.attempts || []);
+          for (let i = attempts.length - 1; i >= 0; i--) {
+            if (!attempts[i].success) consecFails++;
+            else break;
+          }
+          const failBadge = consecFails >= 2
+            ? '<span style="font-size:9px;font-weight:700;background:#ffebee;color:#c62828;border:1px solid #ef9a9a;border-radius:8px;padding:1px 5px;flex-shrink:0" title="' + consecFails + ' consecutive failures">' + consecFails + ' fails</span>'
+            : '';
           return '<div class="goal-item">' +
             '<div class="goal-header">' +
               '<span class="goal-priority ' + priorityClass(g.priority) + '">P' + g.priority + '</span>' +
               '<span class="goal-title">' + escHtml(g.title) + '</span>' +
+              failBadge +
               (g.schedule ? '<span style="font-size:9px;font-weight:700;background:#e3f2fd;color:#1565c0;border:1px solid #90caf9;border-radius:8px;padding:1px 5px;flex-shrink:0" title="' + escHtml(g.schedule) + '">⏰</span>' : '') +
               (g.activationCondition ? '<span style="font-size:9px;font-weight:700;background:#fff3e0;color:#bf6000;border:1px solid #ffe082;border-radius:8px;padding:1px 5px;flex-shrink:0" title="Condition: ' + escHtml(g.activationCondition.type) + ' → ' + escHtml(g.activationCondition.target) + '">⚡</span>' : '') +
               '<span class="goal-status ' + escHtml(g.status) + '">' + escHtml(g.status) + '</span>' +
@@ -1911,9 +1968,35 @@ export function startUIServer(preferredPort = 3000): Promise<void> {
       }
 
       if (req.method === "POST" && req.url === "/stop") {
+        logEmitter.emit("event", { type: "user_stopped", data: "" });
         if (_stopCallback) _stopCallback();
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end('{"ok":true}');
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/user-intervention") {
+        let body = "";
+        req.on("data", (chunk: Buffer) => { body += chunk; });
+        req.on("end", () => {
+          try {
+            const { message, action } = JSON.parse(body) as { message: string; action: "fixed" | "pause_goal" };
+            if (message && (action === "fixed" || action === "pause_goal")) {
+              _pendingIntervention = { message, action };
+              logEmitter.emit("event", { type: "user_intervention", data: JSON.stringify({ message, action }) });
+            }
+          } catch { /* ignore malformed */ }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end('{"ok":true}');
+        });
+        return;
+      }
+
+      if (req.method === "GET" && req.url === "/user-intervention") {
+        const intervention = _pendingIntervention;
+        _pendingIntervention = null; // consume once
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ intervention }));
         return;
       }
 
@@ -2087,6 +2170,53 @@ export function startUIServer(preferredPort = 3000): Promise<void> {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end('{"ok":true}');
         });
+        return;
+      }
+
+      if (req.method === "GET" && req.url === "/orchestrator-paused") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ paused: _orchestratorPaused }));
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/orchestrator-pause") {
+        let body = "";
+        req.on("data", (chunk: Buffer) => { body += chunk; });
+        req.on("end", () => {
+          try {
+            const parsed = JSON.parse(body) as { paused?: boolean };
+            _orchestratorPaused = parsed.paused !== undefined ? parsed.paused : !_orchestratorPaused;
+          } catch {
+            _orchestratorPaused = !_orchestratorPaused;
+          }
+          logEmitter.emit("event", { type: "orchestrator-paused", data: JSON.stringify({ paused: _orchestratorPaused }) });
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ paused: _orchestratorPaused }));
+        });
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/orchestrator-decision") {
+        let body = "";
+        req.on("data", (chunk: Buffer) => { body += chunk; });
+        req.on("end", () => {
+          try {
+            const entry = JSON.parse(body) as OrchestratorDecisionEntry;
+            if (entry.task) {
+              _orchestratorDecisions.push({ ...entry, timestamp: new Date().toISOString() });
+              if (_orchestratorDecisions.length > 20) _orchestratorDecisions.shift();
+              logEmitter.emit("event", { type: "orchestrator-decision", data: JSON.stringify(entry) });
+            }
+          } catch { /* ignore malformed */ }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end('{"ok":true}');
+        });
+        return;
+      }
+
+      if (req.method === "GET" && req.url === "/orchestrator-decisions") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify([..._orchestratorDecisions].reverse()));
         return;
       }
 

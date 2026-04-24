@@ -3,9 +3,11 @@ node_modules/
 
 # Environment variables
 .env
-
+notes.md
 # Browser profiles
 browser-profile/
 
 # Downloads
 downloads/
+
+.claude

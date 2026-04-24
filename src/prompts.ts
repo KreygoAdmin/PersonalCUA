@@ -10,7 +10,8 @@ Output ONLY a raw JSON object (no markdown, no code fences):
   "reasoning": "<why this task, what goal it serves>",
   "goalId": "<id of the goal this task serves>",
   "notesToSave": [{ "title": "...", "content": "..." }],
-  "goalsToCreate": [{ "title": "...", "description": "...", "priority": 3 }]
+  "goalsToCreate": [{ "title": "...", "description": "...", "priority": 3 }],
+  "waitSeconds": null
 }
 
 Rules:
@@ -22,7 +23,8 @@ Rules:
 - goalsToCreate is optional; use [] if no new goal is warranted
 - Only propose a goal that is genuinely distinct from every existing active goal listed above
 - Limit to at most 1 new goal per decision
-- priority must be an integer 1 (lowest) to 5 (critical)`;
+- priority must be an integer 1 (lowest) to 5 (critical)
+- waitSeconds: if you need to pause before the next action (e.g. waiting for another AI, a slow page load, or an external process to finish), set waitSeconds to the number of seconds to wait (5–300) and set nextTask to null. Otherwise set waitSeconds to null. Use this sparingly — only when you have a concrete reason to expect something will be ready after a delay.`;
 
 export const PROCESS_RESULT = `You are an orchestrator agent processing the result of a browser automation task.
 Output ONLY a raw JSON object (no markdown, no code fences):
