@@ -328,7 +328,12 @@ async function runLoop() {
             console.log(`[Orchestrator] Decomposed into ${steps.length} steps.`);
           }
         } catch (err) {
-          console.warn("[Orchestrator] Decomposition failed:", err instanceof Error ? err.message : err);
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn("[Orchestrator] Decomposition failed:", msg);
+          if (msg.includes("429") || msg.toLowerCase().includes("resource exhausted")) {
+            await sleep(config.loopIntervalMs);
+            continue;
+          }
         }
       }
 

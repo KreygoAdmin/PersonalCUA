@@ -12,6 +12,8 @@ import {
   getAllScheduledTasks, markTaskRan, getDueTasks, getTimezone, setTimezone, getGoals,
   saveGoal, deleteGoal, setGoalStatus, setNoteEmbedding, getDueGoals, checkGoalConditions,
   addDownload, getAllDownloads, deleteDownload, getActiveGoals,
+  listProfiles, createProfile, switchProfile, deleteProfile, renameProfile,
+  getCurrentProfileId, getCurrentProfileName,
 } from "./memory.js";
 import {
   setSessionInfo, sendScreenshot,
@@ -24,6 +26,8 @@ import {
   onGetGoalsReceived, onSaveGoalReceived, onDeleteGoalReceived, onToggleGoalReceived,
   onCompleteGoalReceived, onSetNoteEmbeddingReceived, onGetDueGoalsReceived,
   onCheckGoalConditionsReceived, onGetDownloadsReceived, onDeleteDownloadReceived,
+  onListProfilesReceived, onCreateProfileReceived, onSwitchProfileReceived,
+  onDeleteProfileReceived, onGetCurrentProfileReceived, onRenameProfileReceived,
   uiNotesUpdated, uiTasksUpdated, uiGoalsUpdated, uiDownloadsUpdated,
   setAgentReady,
   uiLog, uiWarn, uiError, uiThought, uiVerbose, uiUrl, uiToast, uiTaskStart,
@@ -538,6 +542,17 @@ export async function initAgent(): Promise<void> {
 
   onGetDownloadsReceived(() => getAllDownloads());
   onDeleteDownloadReceived((id) => deleteDownload(id));
+
+  onListProfilesReceived(() => listProfiles());
+  onCreateProfileReceived((name, copy) => createProfile(name, copy));
+  onSwitchProfileReceived((id) => {
+    const ok = switchProfile(id);
+    if (ok) { uiGoalsUpdated(); uiNotesUpdated(); }
+    return ok;
+  });
+  onDeleteProfileReceived((id) => deleteProfile(id));
+  onGetCurrentProfileReceived(() => ({ id: getCurrentProfileId(), name: getCurrentProfileName() }));
+  onRenameProfileReceived((id, name) => renameProfile(id, name));
 
   // Interact mode
   onInteractReceived(async (event) => {

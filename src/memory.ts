@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync, existsSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, unlinkSync } from "fs";
 
 const MEMORY_FILE = "./browser-profile/memory.json";
+const PROFILES_DIR = "./browser-profile/profiles";
 const HISTORY_WINDOW = 10;
 const MAX_SUMMARY = 20;
 const MAX_FACTS = 30;
@@ -121,6 +122,26 @@ interface PersistedState {
   timezone: string;
   goals: Goal[];
   downloads: DownloadEntry[];
+  currentProfileId?: string;
+  currentProfileName?: string;
+}
+
+export interface ProfileMeta {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+interface ProfileData {
+  id: string;
+  name: string;
+  alwaysRemember: string;
+  goals: Goal[];
+  notes: Note[];
+  facts: string[];
+  scheduledTasks: ScheduledTask[];
+  timezone: string;
+  createdAt: string;
 }
 
 // ── In-memory state ───────────────────────────────────────────────────────────
@@ -137,6 +158,8 @@ let scheduledTasks: ScheduledTask[] = [];
 let timezone = "UTC";
 let goals: Goal[] = [];
 let downloads: DownloadEntry[] = [];
+let currentProfileId = "default";
+let currentProfileName = "Default";
 
 // ── Persistence ───────────────────────────────────────────────────────────────
 
@@ -151,6 +174,8 @@ export function loadMemory(): void {
     timezone = saved.timezone ?? "UTC";
     goals = saved.goals ?? [];
     downloads = saved.downloads ?? [];
+    currentProfileId = saved.currentProfileId ?? "default";
+    currentProfileName = saved.currentProfileName ?? "Default";
   } catch {
     // corrupt file — start fresh
   }
@@ -159,7 +184,7 @@ export function loadMemory(): void {
 function saveMemory(): void {
   writeFileSync(
     MEMORY_FILE,
-    JSON.stringify({ facts, notes, alwaysRemember, scheduledTasks, timezone, goals, downloads } satisfies PersistedState, null, 2),
+    JSON.stringify({ facts, notes, alwaysRemember, scheduledTasks, timezone, goals, downloads, currentProfileId, currentProfileName } satisfies PersistedState, null, 2),
     "utf-8",
   );
 }
@@ -660,6 +685,109 @@ export function extractTaskOperations(message: string): {
     if (enMatch) { enable.push(enMatch[1].trim()); continue; }
   }
   return { upsert, remove, disable, enable };
+}
+
+// ── Profiles ──────────────────────────────────────────────────────────────────
+
+function ensureProfilesDir(): void {
+  if (!existsSync(PROFILES_DIR)) mkdirSync(PROFILES_DIR, { recursive: true });
+}
+
+function profilePath(id: string): string {
+  return `${PROFILES_DIR}/${id}.json`;
+}
+
+function captureCurrentAsProfile(): ProfileData {
+  return {
+    id: currentProfileId,
+    name: currentProfileName,
+    alwaysRemember,
+    goals: JSON.parse(JSON.stringify(goals)) as Goal[],
+    notes: JSON.parse(JSON.stringify(notes)) as Note[],
+    facts: [...facts],
+    scheduledTasks: JSON.parse(JSON.stringify(scheduledTasks)) as ScheduledTask[],
+    timezone,
+    createdAt: new Date().toISOString().slice(0, 10),
+  };
+}
+
+function writeProfileFile(data: ProfileData): void {
+  ensureProfilesDir();
+  writeFileSync(profilePath(data.id), JSON.stringify(data, null, 2), "utf-8");
+}
+
+export function getCurrentProfileId(): string { return currentProfileId; }
+export function getCurrentProfileName(): string { return currentProfileName; }
+
+export function listProfiles(): ProfileMeta[] {
+  ensureProfilesDir();
+  const files = readdirSync(PROFILES_DIR).filter((f) => f.endsWith(".json"));
+  const result: ProfileMeta[] = files.map((f) => {
+    try {
+      const d = JSON.parse(readFileSync(`${PROFILES_DIR}/${f}`, "utf-8")) as ProfileData;
+      return { id: d.id, name: d.name, createdAt: d.createdAt };
+    } catch { return null; }
+  }).filter(Boolean) as ProfileMeta[];
+  if (!result.find((p) => p.id === currentProfileId)) {
+    result.push({ id: currentProfileId, name: currentProfileName, createdAt: new Date().toISOString().slice(0, 10) });
+  }
+  return result.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function createProfile(name: string, copyFromCurrent: boolean): string {
+  const id = slugify(name) + "-" + Date.now().toString(36);
+  const data: ProfileData = copyFromCurrent
+    ? { ...captureCurrentAsProfile(), id, name: name.trim() }
+    : { id, name: name.trim(), alwaysRemember: "", goals: [], notes: [], facts: [], scheduledTasks: [], timezone: "UTC", createdAt: new Date().toISOString().slice(0, 10) };
+  writeProfileFile(data);
+  return id;
+}
+
+export function switchProfile(id: string): boolean {
+  if (id === currentProfileId) return true;
+  const path = profilePath(id);
+  if (!existsSync(path)) return false;
+  // Save current state before switching
+  writeProfileFile(captureCurrentAsProfile());
+  try {
+    const d = JSON.parse(readFileSync(path, "utf-8")) as ProfileData;
+    alwaysRemember = d.alwaysRemember ?? "";
+    goals = d.goals ?? [];
+    notes = d.notes ?? [];
+    facts = d.facts ?? [];
+    scheduledTasks = d.scheduledTasks ?? [];
+    timezone = d.timezone ?? "UTC";
+    currentProfileId = d.id;
+    currentProfileName = d.name;
+    saveMemory();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function deleteProfile(id: string): boolean {
+  if (id === currentProfileId) return false;
+  const path = profilePath(id);
+  if (!existsSync(path)) return false;
+  try { unlinkSync(path); return true; } catch { return false; }
+}
+
+export function renameProfile(id: string, name: string): boolean {
+  if (id === currentProfileId) {
+    currentProfileName = name.trim();
+    writeProfileFile(captureCurrentAsProfile());
+    saveMemory();
+    return true;
+  }
+  const path = profilePath(id);
+  if (!existsSync(path)) return false;
+  try {
+    const d = JSON.parse(readFileSync(path, "utf-8")) as ProfileData;
+    d.name = name.trim();
+    writeFileSync(path, JSON.stringify(d, null, 2), "utf-8");
+    return true;
+  } catch { return false; }
 }
 
 // ── System prompt context ─────────────────────────────────────────────────────

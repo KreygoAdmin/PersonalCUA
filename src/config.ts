@@ -31,7 +31,7 @@ export const config = {
   },
 
   // Orchestrator settings
-  orchestratorModel: process.env.ORCHESTRATOR_MODEL ?? "gemini-2.0-flash",
+  orchestratorModel: process.env.ORCHESTRATOR_MODEL ?? "gemini-2.5-flash",
   loopIntervalMs: parseInt(process.env.LOOP_INTERVAL_MS ?? "30000", 10),
   heartbeatIntervalMs: 10_000,
   noteCountSummarizeThreshold: parseInt(process.env.NOTE_SUMMARIZE_THRESHOLD ?? "60", 10),

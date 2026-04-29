@@ -119,21 +119,51 @@ function parseJson<T>(raw: string): T {
   return JSON.parse(stripped) as T;
 }
 
+function is429(err: unknown): boolean {
+  return err instanceof Error && (
+    err.message.includes("429") ||
+    err.message.toLowerCase().includes("resource exhausted") ||
+    err.message.toLowerCase().includes("too many requests")
+  );
+}
+
+async function withRetry<T>(fn: () => Promise<T>, label: string): Promise<T> {
+  const maxAttempts = 4;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (is429(err) && attempt < maxAttempts) {
+        const delayMs = Math.min(5000 * Math.pow(2, attempt - 1), 60_000); // 5s, 10s, 20s
+        console.warn(`[Gemini] Rate limited (${label}, attempt ${attempt}/${maxAttempts}). Retrying in ${delayMs / 1000}s...`);
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("unreachable");
+}
+
 async function generate(systemInstruction: string, userPrompt: string): Promise<string> {
-  const model = genai.getGenerativeModel({ model: config.orchestratorModel });
-  const result = await model.generateContent({
-    systemInstruction,
-    contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-  });
-  return result.response.text();
+  return withRetry(async () => {
+    const model = genai.getGenerativeModel({ model: config.orchestratorModel });
+    const result = await model.generateContent({
+      systemInstruction,
+      contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+    });
+    return result.response.text();
+  }, "generate");
 }
 
 // ── Embeddings ────────────────────────────────────────────────────────────────
 
 export async function embedText(text: string): Promise<number[]> {
-  const model = genai.getGenerativeModel({ model: "gemini-embedding-001" });
-  const result = await model.embedContent(text.slice(0, 2048)); // respect token limits
-  return result.embedding.values;
+  return withRetry(async () => {
+    const model = genai.getGenerativeModel({ model: "gemini-embedding-001" });
+    const result = await model.embedContent(text.slice(0, 2048));
+    return result.embedding.values;
+  }, "embedText");
 }
 
 // ── Decision: what to do next ─────────────────────────────────────────────────

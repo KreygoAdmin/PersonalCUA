@@ -35,6 +35,12 @@ let _getDueGoalsCallback: (() => import("./memory.js").Goal[]) | null = null;
 let _checkGoalConditionsCallback: (() => string[]) | null = null;
 let _getDownloadsCallback: (() => import("./memory.js").DownloadEntry[]) | null = null;
 let _deleteDownloadCallback: ((id: string) => import("./memory.js").DownloadEntry | null) | null = null;
+let _listProfilesCallback: (() => import("./memory.js").ProfileMeta[]) | null = null;
+let _createProfileCallback: ((name: string, copy: boolean) => string) | null = null;
+let _switchProfileCallback: ((id: string) => boolean) | null = null;
+let _deleteProfileCallback: ((id: string) => boolean) | null = null;
+let _getCurrentProfileCallback: (() => { id: string; name: string }) | null = null;
+let _renameProfileCallback: ((id: string, name: string) => boolean) | null = null;
 
 // User intervention state (consumed once by orchestrator)
 let _pendingIntervention: { message: string; action: "fixed" | "pause_goal" } | null = null;
@@ -80,6 +86,12 @@ export function onGetDueGoalsReceived(cb: () => import("./memory.js").Goal[]): v
 export function onCheckGoalConditionsReceived(cb: () => string[]): void { _checkGoalConditionsCallback = cb; }
 export function onGetDownloadsReceived(cb: () => import("./memory.js").DownloadEntry[]): void { _getDownloadsCallback = cb; }
 export function onDeleteDownloadReceived(cb: (id: string) => import("./memory.js").DownloadEntry | null): void { _deleteDownloadCallback = cb; }
+export function onListProfilesReceived(cb: () => import("./memory.js").ProfileMeta[]): void { _listProfilesCallback = cb; }
+export function onCreateProfileReceived(cb: (name: string, copy: boolean) => string): void { _createProfileCallback = cb; }
+export function onSwitchProfileReceived(cb: (id: string) => boolean): void { _switchProfileCallback = cb; }
+export function onDeleteProfileReceived(cb: (id: string) => boolean): void { _deleteProfileCallback = cb; }
+export function onGetCurrentProfileReceived(cb: () => { id: string; name: string }): void { _getCurrentProfileCallback = cb; }
+export function onRenameProfileReceived(cb: (id: string, name: string) => boolean): void { _renameProfileCallback = cb; }
 
 export function setSessionInfo(sessionId: string, task: string) {
   _task = task;
@@ -612,6 +624,46 @@ const HTML = `<!DOCTYPE html>
       display: inline-block; background: #f5f5f5; color: #999; border-color: #d0d0e0;
     }
     .orch-pause-btn.paused { background: #fff3cd; color: #e65100; border-color: #ffe082; }
+    .profile-badge {
+      font-size: 10px; font-weight: 600; padding: 2px 8px; border-radius: 10px;
+      background: #ede9ff; color: #5c35cc; border: 1px solid #c4b5fd;
+      cursor: pointer; flex-shrink: 0; white-space: nowrap;
+    }
+    .profile-badge:hover { background: #ddd6fe; }
+    .profiles-modal {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.35);
+      display: none; align-items: center; justify-content: center; z-index: 500;
+    }
+    .profiles-modal.open { display: flex; }
+    .profiles-card {
+      background: #fff; border-radius: 12px; width: 380px; max-height: 70vh;
+      box-shadow: 0 8px 40px rgba(0,0,0,0.18); display: flex; flex-direction: column; overflow: hidden;
+    }
+    .profile-list { flex: 1; overflow-y: auto; padding: 8px 0; }
+    .profile-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 9px 14px; cursor: pointer; transition: background 0.15s;
+    }
+    .profile-item:hover { background: #f5f3ff; }
+    .profile-item.current { background: #ede9ff; }
+    .profile-name { flex: 1; font-size: 13px; color: #1a1a1a; }
+    .profile-item.current .profile-name { font-weight: 600; color: #5c35cc; }
+    .profile-current-dot { width: 7px; height: 7px; border-radius: 50%; background: #5c35cc; flex-shrink: 0; }
+    .profile-rename-btn, .profile-del-btn {
+      background: none; border: none; cursor: pointer; font-size: 12px;
+      padding: 2px 5px; border-radius: 4px; color: #999;
+    }
+    .profile-rename-btn:hover { color: #5c35cc; background: #ede9ff; }
+    .profile-del-btn:hover { color: #c00; background: #ffeaea; }
+    .profile-create-bar {
+      padding: 10px 14px; border-top: 1px solid #eee;
+      display: flex; gap: 6px; align-items: center;
+    }
+    .profile-create-bar input {
+      flex: 1; font-size: 12px; padding: 6px 8px;
+      border: 1px solid #d0d0e0; border-radius: 6px; outline: none; font-family: inherit;
+    }
+    .profile-create-bar input:focus { border-color: #5c35cc; }
     .stuck-toast {
       position: fixed; bottom: 64px; left: 50%; transform: translateX(-50%);
       background: #fff8e1; color: #e65100; border: 1px solid #ffe082;
@@ -712,6 +764,7 @@ const HTML = `<!DOCTYPE html>
     <span class="url-display" id="url-display"></span>
     <span class="action-counter" id="action-counter">~<span id="action-num">0</span> actions</span>
     <span class="live-badge" id="live-badge">LIVE</span>
+    <span class="profile-badge" id="profile-badge" title="Active profile — click to switch">Default</span>
     <span class="orchestrator-badge disconnected" id="orchestrator-badge" title="Orchestrator agent status">Orchestrator</span>
     <button class="interact-btn" id="orch-pause-btn" title="Pause/resume the orchestrator loop" style="display:none">⏸ Pause</button>
     <button class="interact-btn" id="interact-btn" title="Toggle interact mode — click and type directly in the browser preview">Interact</button>
@@ -753,6 +806,7 @@ const HTML = `<!DOCTYPE html>
     <button class="btn-neutral" id="goals-btn" title="Manage orchestrator goals">Goals</button>
     <button class="btn-warn" id="stuck-btn" disabled title="Signal that CUA is stuck or blocked">Stuck?</button>
     <button class="btn-neutral" id="orch-log-btn" title="View orchestrator decision log">Orch Log</button>
+    <button class="btn-neutral" id="profiles-btn" title="Switch agent profiles">Profiles</button>
   </footer>
   <div class="intervention-modal" id="intervention-modal">
     <div class="intervention-card">
@@ -778,6 +832,22 @@ const HTML = `<!DOCTYPE html>
       </div>
       <div id="orch-log-body" style="flex:1;overflow-y:auto;padding:10px 14px;font-size:11px;color:#555;display:flex;flex-direction:column;gap:8px">
         <p style="color:#bbb;text-align:center;margin:20px 0">No decisions recorded yet.</p>
+      </div>
+    </div>
+  </div>
+  <div class="profiles-modal" id="profiles-modal">
+    <div class="profiles-card">
+      <div class="notes-modal-header">
+        <span>Profiles</span>
+        <button class="notes-x" id="profiles-close">&#x00D7;</button>
+      </div>
+      <div class="profile-list" id="profiles-list">
+        <p style="color:#bbb;text-align:center;padding:20px;font-size:12px">Loading...</p>
+      </div>
+      <div class="profile-create-bar">
+        <input id="profile-new-name" type="text" placeholder="New profile name..." autocomplete="off" />
+        <button class="btn-neutral" id="profile-fork-btn" title="Copy current goals, notes &amp; memory into a new profile" style="font-size:11px;padding:5px 9px">Fork</button>
+        <button class="btn-primary" id="profile-create-btn" title="Start a blank new profile" style="font-size:11px;padding:5px 9px">New</button>
       </div>
     </div>
   </div>
@@ -1889,6 +1959,95 @@ const HTML = `<!DOCTYPE html>
     es.addEventListener('goals-updated', async () => {
       if (goalsModalEl.classList.contains('open')) await refreshGoals();
     });
+
+    // ── Profiles modal ─────────────────────────────────────
+    const profilesModal = document.getElementById('profiles-modal');
+    const profilesList  = document.getElementById('profiles-list');
+    const profileBadge  = document.getElementById('profile-badge');
+    let _currentProfileId = '';
+
+    async function refreshProfiles() {
+      const [profiles, current] = await Promise.all([
+        fetch('/profiles').then(r => r.json()),
+        fetch('/profiles/current').then(r => r.json()),
+      ]);
+      _currentProfileId = current.id;
+      profileBadge.textContent = current.name;
+      if (!profiles.length) {
+        profilesList.innerHTML = '<p style="color:#bbb;text-align:center;padding:20px;font-size:12px">No saved profiles yet.</p>';
+        return;
+      }
+      profilesList.innerHTML = profiles.map(p => \`
+        <div class="profile-item \${p.id === _currentProfileId ? 'current' : ''}" data-id="\${p.id}">
+          \${p.id === _currentProfileId ? '<span class="profile-current-dot"></span>' : '<span style="width:7px;flex-shrink:0"></span>'}
+          <span class="profile-name">\${p.name}</span>
+          <button class="profile-rename-btn" data-id="\${p.id}" title="Rename">✎</button>
+          \${p.id !== _currentProfileId ? \`<button class="profile-del-btn" data-id="\${p.id}" title="Delete">✕</button>\` : ''}
+        </div>
+      \`).join('');
+      profilesList.querySelectorAll('.profile-item').forEach(item => {
+        item.addEventListener('click', async (e) => {
+          if (e.target.closest('.profile-rename-btn, .profile-del-btn')) return;
+          const id = item.dataset.id;
+          if (id === _currentProfileId) return;
+          item.style.opacity = '0.5';
+          await fetch('/profiles/switch', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id }) });
+          await refreshProfiles();
+        });
+      });
+      profilesList.querySelectorAll('.profile-rename-btn').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const id = btn.dataset.id;
+          const cur = profiles.find(p => p.id === id);
+          const name = prompt('Rename profile:', cur?.name ?? '');
+          if (!name || !name.trim()) return;
+          await fetch('/profiles/rename', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id, name: name.trim() }) });
+          await refreshProfiles();
+        });
+      });
+      profilesList.querySelectorAll('.profile-del-btn').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (!confirm('Delete this profile? This cannot be undone.')) return;
+          await fetch('/profiles/delete', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id: btn.dataset.id }) });
+          await refreshProfiles();
+        });
+      });
+    }
+
+    async function createProfile(copy) {
+      const nameInput = document.getElementById('profile-new-name');
+      const name = nameInput.value.trim();
+      if (!name) { nameInput.focus(); nameInput.style.borderColor = '#c00'; setTimeout(() => nameInput.style.borderColor = '', 1200); return; }
+      await fetch('/profiles/create', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name, copy }) });
+      nameInput.value = '';
+      await refreshProfiles();
+    }
+
+    document.getElementById('profiles-btn').addEventListener('click', async () => {
+      profilesModal.classList.add('open');
+      await refreshProfiles();
+    });
+    profileBadge.addEventListener('click', async () => {
+      profilesModal.classList.add('open');
+      await refreshProfiles();
+    });
+    document.getElementById('profiles-close').addEventListener('click', () => profilesModal.classList.remove('open'));
+    profilesModal.addEventListener('click', e => { if (e.target === profilesModal) profilesModal.classList.remove('open'); });
+    document.getElementById('profile-create-btn').addEventListener('click', () => createProfile(false));
+    document.getElementById('profile-fork-btn').addEventListener('click', () => createProfile(true));
+    document.getElementById('profile-new-name').addEventListener('keydown', e => { if (e.key === 'Enter') createProfile(false); });
+
+    es.addEventListener('profile-switched', async (e) => {
+      const data = JSON.parse(e.data);
+      profileBadge.textContent = data.name;
+      _currentProfileId = data.id;
+      if (profilesModal.classList.contains('open')) await refreshProfiles();
+    });
+
+    // Init profile badge
+    fetch('/profiles/current').then(r => r.json()).then(c => { profileBadge.textContent = c.name; _currentProfileId = c.id; }).catch(() => {});
   </script>
 </body>
 </html>`;
@@ -1908,6 +2067,10 @@ export function uiGoalsUpdated() {
 
 export function uiDownloadsUpdated() {
   logEmitter.emit("event", { type: "downloads-updated", data: "" });
+}
+
+export function uiProfileSwitched(id: string, name: string) {
+  logEmitter.emit("event", { type: "profile-switched", data: JSON.stringify({ id, name }) });
 }
 
 export function uiOrchestratorStatus(connected: boolean, reasoning?: string, currentGoal?: string) {
@@ -2408,6 +2571,80 @@ export function startUIServer(preferredPort = 3000): Promise<void> {
           } catch { /* ignore malformed */ }
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end('{"ok":true}');
+        });
+        return;
+      }
+
+      if (req.method === "GET" && req.url === "/profiles") {
+        const profiles = _listProfilesCallback ? _listProfilesCallback() : [];
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(profiles));
+        return;
+      }
+
+      if (req.method === "GET" && req.url === "/profiles/current") {
+        const current = _getCurrentProfileCallback ? _getCurrentProfileCallback() : { id: "default", name: "Default" };
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(current));
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/profiles/create") {
+        let body = "";
+        req.on("data", (chunk: Buffer) => { body += chunk; });
+        req.on("end", () => {
+          try {
+            const { name, copy } = JSON.parse(body) as { name: string; copy: boolean };
+            const id = (_createProfileCallback && name) ? _createProfileCallback(name, copy ?? false) : "";
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: true, id }));
+          } catch { res.writeHead(400); res.end('{"ok":false}'); }
+        });
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/profiles/switch") {
+        let body = "";
+        req.on("data", (chunk: Buffer) => { body += chunk; });
+        req.on("end", () => {
+          try {
+            const { id } = JSON.parse(body) as { id: string };
+            const ok = (_switchProfileCallback && id) ? _switchProfileCallback(id) : false;
+            if (ok && _getCurrentProfileCallback) {
+              const current = _getCurrentProfileCallback();
+              uiProfileSwitched(current.id, current.name);
+            }
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok }));
+          } catch { res.writeHead(400); res.end('{"ok":false}'); }
+        });
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/profiles/delete") {
+        let body = "";
+        req.on("data", (chunk: Buffer) => { body += chunk; });
+        req.on("end", () => {
+          try {
+            const { id } = JSON.parse(body) as { id: string };
+            const ok = (_deleteProfileCallback && id) ? _deleteProfileCallback(id) : false;
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok }));
+          } catch { res.writeHead(400); res.end('{"ok":false}'); }
+        });
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/profiles/rename") {
+        let body = "";
+        req.on("data", (chunk: Buffer) => { body += chunk; });
+        req.on("end", () => {
+          try {
+            const { id, name } = JSON.parse(body) as { id: string; name: string };
+            const ok = (_renameProfileCallback && id && name) ? _renameProfileCallback(id, name) : false;
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok }));
+          } catch { res.writeHead(400); res.end('{"ok":false}'); }
         });
         return;
       }
